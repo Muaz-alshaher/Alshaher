@@ -73,7 +73,6 @@ def test_mixed_derivative_variable_power():
     p = Tensor(3.0)
 
     y = x ** p
-
     y.backward(create_graph=True)
 
     first_derivative = p.grad
@@ -83,13 +82,12 @@ def test_mixed_derivative_variable_power():
         8.0 * np.log(2.0)
     )
 
+    # Clear accumulated gradients without destroying the graph.
+    x.zero_grad()
     p.zero_grad()
 
     first_derivative.backward()
 
-    expected = (
-        2.0 ** 2
-        * (3.0 * np.log(2.0) + 1.0)
-    )
+    expected = (2.0 ** 2) * (3.0 * np.log(2.0) + 1.0)
 
-    assert np.isclose(x.grad, expected)
+    assert np.isclose(x.grad.data, expected)

@@ -115,34 +115,64 @@ class Tensor:
 
 
     
-    def backward(self, retain_graph=False, create_graph=False):
+    def backward(self, retain_graph=False, create_graph=False, gradient=None):
+
         if not self.requires_grad:
             raise RuntimeError(
                 "This Tensor does not require gradients."
             )
 
-        if self.data.size != 1:
-            raise RuntimeError(
-                "backward() can only be called on scalar Tensors."
-            )
+        # Validate the initial gradient
+        if gradient is None:
+
+            if self.data.size != 1:
+                raise RuntimeError(
+                    "A gradient must be provided for non-scalar Tensors."
+                )
+
+            initial_gradient = np.ones_like(self.data)
+
+        else:
+
+            if isinstance(gradient, Tensor):
+                initial_gradient = gradient.data
+            else:
+                initial_gradient = np.asarray(
+                    gradient,
+                    dtype=np.float64
+                )
+
+            if initial_gradient.shape != self.data.shape:
+                raise ValueError(
+                    "Initial gradient shape must match output shape: "
+                    f"expected {self.data.shape}, "
+                    f"got {initial_gradient.shape}."
+                )
 
         # Higher-order gradients require the original graph
         # to remain available.
         if create_graph:
             retain_graph = True
 
-        topo_order = self._topological_sort()
-
-        if create_graph:
             gradients = {
-                self: Tensor(1.0, requires_grad=False)
+                self: Tensor(
+                    initial_gradient,
+                    requires_grad=False
+                )
             }
+
         else:
             gradients = {
-                self: np.ones_like(self.data)
+                self: np.asarray(
+                    initial_gradient,
+                    dtype=np.float64
+                )
             }
 
+        topo_order = self._topological_sort()
+
         for tensor in reversed(topo_order):
+
             function = tensor.creator
 
             if function is None:
@@ -174,6 +204,7 @@ class Tensor:
                 function.inputs,
                 input_grads
             ):
+
                 if not input_tensor.requires_grad:
                     continue
 
@@ -181,6 +212,7 @@ class Tensor:
                     continue
 
                 if create_graph:
+
                     if not isinstance(input_grad, Tensor):
                         raise TypeError(
                             "backward_tensor() must return Tensor "
@@ -193,6 +225,7 @@ class Tensor:
                         )
 
                 else:
+
                     input_grad = np.asarray(
                         input_grad,
                         dtype=np.float64
@@ -211,16 +244,19 @@ class Tensor:
                 else:
                     gradients[input_tensor] = input_grad
 
-        # Accumulate into each Tensor.grad after the backward pass.
+        # Accumulate into each Tensor.grad after backward.
         for tensor, grad in gradients.items():
+
             if tensor.grad is None:
                 tensor.grad = grad
             else:
                 tensor.grad = tensor.grad + grad
 
-        # Do not free the graph when create_graph=True.
+        # Release graph if retain_graph=False.
         if not retain_graph:
+
             for tensor in topo_order:
+
                 function = tensor.creator
 
                 if function is not None:

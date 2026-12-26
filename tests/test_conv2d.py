@@ -343,3 +343,126 @@ def test_conv2d_numerical_gradient_check():
         atol=1e-5,
         rtol=1e-4,
     )
+
+def test_conv2d_second_order_gradient_check():
+    np.random.seed(42)
+
+    x_data = np.random.randn(1, 1, 3, 3)
+    weight_data = np.random.randn(1, 1, 2, 2)
+    bias_data = np.random.randn(1)
+
+    probe = np.random.randn(*x_data.shape)
+
+    def evaluate_directional_gradient(
+        x_values,
+        weight_values,
+        bias_values,
+    ):
+        layer = Conv2d(
+            in_channels=1,
+            out_channels=1,
+            kernel_size=2,
+        )
+
+        layer.weight.data = weight_values.copy()
+        layer.bias.data = bias_values.copy()
+
+        x = Tensor(
+            x_values.copy(),
+            requires_grad=True,
+        )
+
+        output = layer(x)
+        loss = 0.5 * (output * output).sum()
+
+        loss.backward()
+
+        # Directional derivative of the first gradient.
+        return np.sum(x.grad * probe)
+
+    # Analytical first and second derivatives.
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=1,
+        kernel_size=2,
+    )
+
+    layer.weight.data = weight_data.copy()
+    layer.bias.data = bias_data.copy()
+
+    x = Tensor(x_data.copy(), requires_grad=True)
+
+    output = layer(x)
+    loss = 0.5 * (output * output).sum()
+
+    loss.backward(create_graph=True)
+
+    assert isinstance(x.grad, Tensor)
+    assert x.grad.requires_grad
+
+    first_gradient = x.grad
+
+    second_loss = (first_gradient * probe).sum()
+
+    # Clear accumulated first-order gradients.
+    x.zero_grad()
+    layer.weight.zero_grad()
+    layer.bias.zero_grad()
+
+    second_loss.backward()
+
+    analytical_x = x.grad.copy()
+    analytical_weight = layer.weight.grad.copy()
+    analytical_bias = layer.bias.grad.copy()
+
+    # Numerical Hessian-vector product.
+    numerical_x = numerical_gradient(
+        x_data,
+        lambda: evaluate_directional_gradient(
+            x_data,
+            weight_data,
+            bias_data,
+        ),
+        eps=1e-5,
+    )
+
+    numerical_weight = numerical_gradient(
+        weight_data,
+        lambda: evaluate_directional_gradient(
+            x_data,
+            weight_data,
+            bias_data,
+        ),
+        eps=1e-5,
+    )
+
+    numerical_bias = numerical_gradient(
+        bias_data,
+        lambda: evaluate_directional_gradient(
+            x_data,
+            weight_data,
+            bias_data,
+        ),
+        eps=1e-5,
+    )
+
+    assert np.allclose(
+        analytical_x,
+        numerical_x,
+        atol=2e-5,
+        rtol=2e-4,
+    )
+
+    assert np.allclose(
+        analytical_weight,
+        numerical_weight,
+        atol=2e-5,
+        rtol=2e-4,
+    )
+
+    assert np.allclose(
+        analytical_bias,
+        numerical_bias,
+        atol=2e-5,
+        rtol=2e-4,
+    )

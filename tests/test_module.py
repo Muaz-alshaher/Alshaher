@@ -133,3 +133,56 @@ def test_forward_must_be_implemented():
 
     with pytest.raises(NotImplementedError):
         model(Tensor([1.0]))
+
+
+def test_named_parameters():
+    model = NestedModule()
+
+    params = dict(model.named_parameters())
+
+    assert "layer1.weight" in params
+    assert "layer1.bias" in params
+    assert "layer2.weight" in params
+    assert "layer2.bias" in params
+
+    assert len(params) == 4
+
+
+def test_shared_parameter_not_duplicated():
+    model = SimpleModule()
+
+    model.shared_weight = model.weight
+
+    params = list(model.parameters())
+
+    assert len(params) == 2
+
+
+def test_module_replacement():
+    model = NestedModule()
+
+    model.layer1 = Tensor([1.0])
+
+    params = list(model.parameters())
+
+    assert len(params) == 2
+
+
+def test_module_deletion():
+    model = NestedModule()
+
+    del model.layer1
+
+    params = list(model.parameters())
+
+    assert len(params) == 2
+
+
+def test_circular_module_reference():
+    model = NestedModule()
+
+    model.layer1.child = model
+
+    params = list(model.parameters())
+
+    assert len(params) == 4

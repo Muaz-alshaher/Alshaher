@@ -137,3 +137,209 @@ def test_conv2d_rejects_wrong_input_dimensions():
 
     with pytest.raises(ValueError):
         layer(x)
+
+
+def test_conv2d_second_derivative_with_respect_to_input():
+    np.random.seed(42)
+
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=1,
+        kernel_size=2,
+        bias=False,
+    )
+
+    x = Tensor(
+        np.random.randn(1, 1, 3, 3),
+        requires_grad=True,
+    )
+
+    output = layer(x)
+    loss = output.sum()
+
+    loss.backward(create_graph=True)
+
+    assert isinstance(x.grad, Tensor)
+
+    first_grad = x.grad
+
+    # Differentiate the first gradient with respect to weights.
+    first_grad.sum().backward()
+
+    assert layer.weight.grad is not None
+
+
+def test_conv2d_second_derivative_with_respect_to_weight():
+    np.random.seed(42)
+
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=1,
+        kernel_size=2,
+        bias=False,
+    )
+
+    x = Tensor(
+        np.random.randn(1, 1, 3, 3),
+        requires_grad=True,
+    )
+
+    output = layer(x)
+    loss = output.sum()
+
+    loss.backward(create_graph=True)
+
+    assert isinstance(layer.weight.grad, Tensor)
+
+    first_grad = layer.weight.grad
+
+    # Differentiate the first gradient with respect to input.
+    first_grad.sum().backward()
+
+    assert x.grad is not None
+
+
+
+def test_conv2d_bias_gradient_with_create_graph():
+    np.random.seed(42)
+
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=1,
+        kernel_size=2,
+        bias=True,
+    )
+
+    x = Tensor(
+        np.random.randn(1, 1, 3, 3),
+        requires_grad=True,
+    )
+
+    output = layer(x)
+    loss = output.sum()
+
+    loss.backward(create_graph=True)
+
+    assert layer.bias.grad is not None
+    assert isinstance(layer.bias.grad, Tensor)
+
+    # For sum reduction, each bias gradient equals
+    # the number of output spatial positions.
+    expected = np.array([4.0])
+
+    np.testing.assert_allclose(
+        layer.bias.grad.data,
+        expected
+    )
+
+def numerical_gradient(array, evaluate, eps=1e-6):
+    numerical_grad = np.zeros_like(array, dtype=np.float64)
+
+    for index in np.ndindex(array.shape):
+        original = array[index]
+
+        array[index] = original + eps
+        positive = evaluate()
+
+        array[index] = original - eps
+        negative = evaluate()
+
+        array[index] = original
+
+        numerical_grad[index] = (
+            positive - negative
+        ) / (2.0 * eps)
+
+    return numerical_grad
+
+
+def test_conv2d_numerical_gradient_check():
+    np.random.seed(42)
+
+    x_data = np.random.randn(1, 2, 4, 4)
+    weight_data = np.random.randn(2, 2, 2, 2)
+    bias_data = np.random.randn(2)
+
+    # Use non-trivial stride and padding.
+    layer = Conv2d(
+        in_channels=2,
+        out_channels=2,
+        kernel_size=2,
+        stride=(1, 2),
+        padding=1,
+    )
+
+    layer.weight.data = weight_data.copy()
+    layer.bias.data = bias_data.copy()
+
+    x = Tensor(x_data.copy(), requires_grad=True)
+
+    output = layer(x)
+    upstream = np.random.randn(*output.shape)
+
+    # Analytical gradients.
+    output.backward(gradient=upstream)
+
+    analytical_x = x.grad.copy()
+    analytical_weight = layer.weight.grad.copy()
+    analytical_bias = layer.bias.grad.copy()
+
+    def evaluate():
+        temporary_layer = Conv2d(
+            in_channels=2,
+            out_channels=2,
+            kernel_size=2,
+            stride=(1, 2),
+            padding=1,
+        )
+
+        temporary_layer.weight.data = weight_data.copy()
+        temporary_layer.bias.data = bias_data.copy()
+
+        temporary_x = Tensor(
+            x_data.copy(),
+            requires_grad=False,
+        )
+
+        temporary_output = temporary_layer(temporary_x)
+
+        return np.sum(temporary_output.data * upstream)
+
+    # Numerical gradient with respect to input.
+    numerical_x = numerical_gradient(
+        x_data,
+        lambda: evaluate(),
+    )
+
+    # Numerical gradient with respect to weights.
+    numerical_weight = numerical_gradient(
+        weight_data,
+        lambda: evaluate(),
+    )
+
+    # Numerical gradient with respect to bias.
+    numerical_bias = numerical_gradient(
+        bias_data,
+        lambda: evaluate(),
+    )
+
+    assert np.allclose(
+        analytical_x,
+        numerical_x,
+        atol=1e-5,
+        rtol=1e-4,
+    )
+
+    assert np.allclose(
+        analytical_weight,
+        numerical_weight,
+        atol=1e-5,
+        rtol=1e-4,
+    )
+
+    assert np.allclose(
+        analytical_bias,
+        numerical_bias,
+        atol=1e-5,
+        rtol=1e-4,
+    )

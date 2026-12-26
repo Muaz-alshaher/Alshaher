@@ -26,6 +26,197 @@ def _pair(value, name):
     return result
 
 
+class _Conv2dInputGrad(Function):
+    """Computes the gradient with respect to the convolution input."""
+
+    def __init__(self, input_shape, stride, padding):
+        self.input_shape = tuple(input_shape)
+        self.stride = stride
+        self.padding = padding
+
+    def forward(self, grad_output, weight):
+        n, c_in, height, width = self.input_shape
+        c_out, _, kh, kw = weight.shape
+
+        sh, sw = self.stride
+        ph, pw = self.padding
+
+        grad_x_padded = np.zeros(
+            (n, c_in, height + 2 * ph, width + 2 * pw)
+        )
+
+        out_h, out_w = grad_output.shape[2:]
+
+        for b in range(n):
+            for oc in range(c_out):
+                for oy in range(out_h):
+                    for ox in range(out_w):
+                        sy = oy * sh
+                        sx = ox * sw
+
+                        grad_x_padded[
+                            b, :, sy:sy + kh, sx:sx + kw
+                        ] += (
+                            grad_output[b, oc, oy, ox]
+                            * weight[oc]
+                        )
+
+        return grad_x_padded[
+            :, :, ph:ph + height, pw:pw + width
+        ]
+
+    def backward(self, grad_grad_x):
+        grad_output, weight = self.inputs
+
+        n, c_in, height, width = self.input_shape
+        c_out, _, kh, kw = weight.shape
+
+        sh, sw = self.stride
+        ph, pw = self.padding
+
+        out_h, out_w = grad_output.shape[2:]
+
+        grad_grad_output = np.zeros_like(grad_output.data)
+        grad_weight = np.zeros_like(weight.data)
+
+        for b in range(n):
+            for oc in range(c_out):
+                for oy in range(out_h):
+                    for ox in range(out_w):
+                        for ic in range(c_in):
+                            for ky in range(kh):
+                                for kx in range(kw):
+                                    iy = oy * sh + ky - ph
+                                    ix = ox * sw + kx - pw
+
+                                    if (
+                                        0 <= iy < height
+                                        and 0 <= ix < width
+                                    ):
+                                        value = grad_grad_x[
+                                            b, ic, iy, ix
+                                        ]
+
+                                        grad_grad_output[
+                                            b, oc, oy, ox
+                                        ] += value * weight.data[
+                                            oc, ic, ky, kx
+                                        ]
+
+                                        grad_weight[
+                                            oc, ic, ky, kx
+                                        ] += value * grad_output.data[
+                                            b, oc, oy, ox
+                                        ]
+
+        return grad_grad_output, grad_weight
+
+
+class _Conv2dWeightGrad(Function):
+    """Computes the gradient with respect to convolution weights."""
+
+    def __init__(self, weight_shape, stride, padding):
+        self.weight_shape = tuple(weight_shape)
+        self.stride = stride
+        self.padding = padding
+
+    def forward(self, x, grad_output):
+        c_out, c_in, kh, kw = self.weight_shape
+
+        sh, sw = self.stride
+        ph, pw = self.padding
+
+        x_padded = np.pad(
+            x,
+            ((0, 0), (0, 0), (ph, ph), (pw, pw))
+        )
+
+        grad_weight = np.zeros(self.weight_shape)
+
+        out_h, out_w = grad_output.shape[2:]
+
+        for b in range(x.shape[0]):
+            for oc in range(c_out):
+                for oy in range(out_h):
+                    for ox in range(out_w):
+                        sy = oy * sh
+                        sx = ox * sw
+
+                        grad_weight[oc] += (
+                            grad_output[b, oc, oy, ox]
+                            * x_padded[
+                                b, :, sy:sy + kh, sx:sx + kw
+                            ]
+                        )
+
+        return grad_weight
+
+    def backward(self, grad_grad_weight):
+        x, grad_output = self.inputs
+
+        c_out, c_in, kh, kw = self.weight_shape
+
+        n, _, height, width = x.shape
+
+        sh, sw = self.stride
+        ph, pw = self.padding
+
+        x_padded = np.pad(
+            x.data,
+            ((0, 0), (0, 0), (ph, ph), (pw, pw))
+        )
+
+        grad_x_padded = np.zeros_like(x_padded)
+        grad_grad_output = np.zeros_like(grad_output.data)
+
+        out_h, out_w = grad_output.shape[2:]
+
+        for b in range(n):
+            for oc in range(c_out):
+                for oy in range(out_h):
+                    for ox in range(out_w):
+                        sy = oy * sh
+                        sx = ox * sw
+
+                        patch = x_padded[
+                            b, :, sy:sy + kh, sx:sx + kw
+                        ]
+
+                        grad_grad_output[
+                            b, oc, oy, ox
+                        ] = np.sum(
+                            patch * grad_grad_weight[oc]
+                        )
+
+                        grad_x_padded[
+                            b, :, sy:sy + kh, sx:sx + kw
+                        ] += (
+                            grad_output.data[b, oc, oy, ox]
+                            * grad_grad_weight[oc]
+                        )
+
+        grad_x = grad_x_padded[
+            :, :, ph:ph + height, pw:pw + width
+        ]
+
+        return grad_x, grad_grad_output
+
+
+class _Conv2dBiasGrad(Function):
+    """Computes the gradient with respect to convolution bias."""
+
+    def forward(self, grad_output):
+        return np.sum(grad_output, axis=(0, 2, 3))
+
+    def backward(self, grad_grad_bias):
+        grad_output, = self.inputs
+
+        return np.broadcast_to(
+            grad_grad_bias.reshape(1, -1, 1, 1),
+            grad_output.shape
+        ).copy()
+
+
 class Conv2dFunction(Function):
     """
     2D convolution operation.
@@ -197,10 +388,26 @@ class Conv2dFunction(Function):
 
         return grad_x, grad_weight, grad_bias
 
+        
     def backward_tensor(self, grad_output):
-        raise NotImplementedError(
-            "Conv2d does not support create_graph=True yet."
-        )
+        x, weight, bias = self.inputs
+
+        grad_x = _Conv2dInputGrad(
+            input_shape=x.shape,
+            stride=self.stride,
+            padding=self.padding,
+        )(grad_output, weight)
+
+        grad_weight = _Conv2dWeightGrad(
+            weight_shape=weight.shape,
+            stride=self.stride,
+            padding=self.padding,
+        )(x, grad_output)
+
+        grad_bias = _Conv2dBiasGrad()(grad_output)
+
+        return grad_x, grad_weight, grad_bias
+
 
 
 class Conv2d(Module):

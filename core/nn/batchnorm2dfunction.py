@@ -4,7 +4,34 @@ from core.function import Function
 from core.module import Module
 from core.parameter import Parameter
 from core.tensor import Tensor
+from core.operations import SumAxis, Reshape
 
+
+def _sum_batch_axes(tensor):
+    """
+    Sum over N, H, W dimensions while keeping dimensions.
+
+    Input:  (N, C, H, W)
+    Output: (1, C, 1, 1)
+    """
+    result = tensor
+
+    for axis in (0, 2, 3):
+        result = SumAxis(axis=axis)(result)
+
+    return result
+
+
+def _reshape_tensor(tensor, shape):
+    """
+    Reshape while preserving the computational graph.
+    """
+    shape_tensor = Tensor(
+        shape,
+        requires_grad=False,
+    )
+
+    return Reshape.apply(tensor, shape_tensor)
 
 class BatchNorm2dFunction(Function):
     """
@@ -129,8 +156,124 @@ class BatchNorm2dFunction(Function):
         )
 
     def backward_tensor(self, grad_output):
-        raise NotImplementedError(
-            "BatchNorm2d does not support create_graph=True yet."
+        x, gamma, beta, mean, var = self.inputs
+
+        channels = x.shape[1]
+
+        m = (
+            x.shape[0]
+            * x.shape[2]
+            * x.shape[3]
+        )
+
+        # Reshape affine parameters to (1, C, 1, 1).
+        gamma_b = _reshape_tensor(
+            gamma,
+            (1, channels, 1, 1),
+        )
+
+        beta_b = _reshape_tensor(
+            beta,
+            (1, channels, 1, 1),
+        )
+
+        if self.training:
+            # Recompute mean using Tensor operations.
+            # This keeps the dependency on x in the graph.
+            mean_b = (
+                _sum_batch_axes(x)
+                * (1.0 / m)
+            )
+
+            centered_x = x - mean_b
+
+            # Recompute variance using Tensor operations.
+            var_b = (
+                _sum_batch_axes(centered_x * centered_x)
+                * (1.0 / m)
+            )
+
+        else:
+            # Evaluation statistics are constants.
+            mean_b = _reshape_tensor(
+                mean,
+                (1, channels, 1, 1),
+            )
+
+            var_b = _reshape_tensor(
+                var,
+                (1, channels, 1, 1),
+            )
+
+            centered_x = x - mean_b
+
+        # inv_std = 1 / sqrt(var + eps)
+        inv_std = (
+            var_b + self.eps
+        ) ** -0.5
+
+        # Normalized input.
+        x_hat = centered_x * inv_std
+
+        # Gradients for gamma and beta.
+        grad_gamma = _sum_batch_axes(
+            grad_output * x_hat
+        )
+
+        grad_beta = _sum_batch_axes(
+            grad_output
+        )
+
+        grad_gamma = _reshape_tensor(
+            grad_gamma,
+            (channels,),
+        )
+
+        grad_beta = _reshape_tensor(
+            grad_beta,
+            (channels,),
+        )
+
+        if self.training:
+            # Mean of incoming gradients.
+            mean_grad = (
+                _sum_batch_axes(grad_output)
+                * (1.0 / m)
+            )
+
+            # Mean of gradient * normalized input.
+            mean_grad_xhat = (
+                _sum_batch_axes(
+                    grad_output * x_hat
+                )
+                * (1.0 / m)
+            )
+
+            # Input gradient.
+            grad_x = (
+                gamma_b
+                * inv_std
+                * (
+                    grad_output
+                    - mean_grad
+                    - x_hat * mean_grad_xhat
+                )
+            )
+
+        else:
+            # Evaluation uses fixed running statistics.
+            grad_x = (
+                grad_output
+                * gamma_b
+                * inv_std
+            )
+
+        return (
+            grad_x,
+            grad_gamma,
+            grad_beta,
+            None,
+            None,
         )
 
 

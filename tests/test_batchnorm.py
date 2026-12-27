@@ -630,3 +630,46 @@ def test_batchnorm_buffer_registration_survives_forward():
     assert "num_batches_tracked" in layer._buffers
 
     assert layer.num_batches_tracked == 1
+
+def test_batchnorm_state_dict_round_trip():
+    layer = BatchNorm2d(num_features=3)
+
+    x = Tensor(np.random.randn(4, 3, 5, 5))
+    layer(x)
+
+    state = layer.state_dict()
+
+    assert "weight" in state
+    assert "bias" in state
+    assert "running_mean" in state
+    assert "running_var" in state
+    assert "num_batches_tracked" in state
+
+    new_layer = BatchNorm2d(num_features=3)
+
+    new_layer.load_state_dict(state)
+
+    np.testing.assert_array_equal(
+        new_layer.weight.data,
+        layer.weight.data
+    )
+
+    np.testing.assert_array_equal(
+        new_layer.bias.data,
+        layer.bias.data
+    )
+
+    np.testing.assert_array_equal(
+        new_layer.running_mean,
+        layer.running_mean
+    )
+
+    np.testing.assert_array_equal(
+        new_layer.running_var,
+        layer.running_var
+    )
+
+    assert (
+        new_layer.num_batches_tracked
+        == layer.num_batches_tracked
+    )

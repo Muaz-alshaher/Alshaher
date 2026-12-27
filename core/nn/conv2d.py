@@ -29,10 +29,11 @@ def _pair(value, name):
 class _Conv2dInputGrad(Function):
     """Computes the gradient with respect to the convolution input."""
 
-    def __init__(self, input_shape, stride, padding):
+    def __init__(self, input_shape, stride, padding, dilation):
         self.input_shape = tuple(input_shape)
         self.stride = stride
         self.padding = padding
+        self.dilation = dilation
 
     def forward(self, grad_output, weight):
         n, c_in, height, width = self.input_shape
@@ -40,6 +41,10 @@ class _Conv2dInputGrad(Function):
 
         sh, sw = self.stride
         ph, pw = self.padding
+        dh, dw = self.dilation
+
+        effective_kernel_h = dh * (kh - 1) + 1
+        effective_kernel_w = dw * (kw - 1) + 1
 
         grad_x_padded = np.zeros(
             (n, c_in, height + 2 * ph, width + 2 * pw)
@@ -51,15 +56,20 @@ class _Conv2dInputGrad(Function):
             for oc in range(c_out):
                 for oy in range(out_h):
                     for ox in range(out_w):
+
                         sy = oy * sh
                         sx = ox * sw
 
-                        grad_x_padded[
-                            b, :, sy:sy + kh, sx:sx + kw
-                        ] += (
-                            grad_output[b, oc, oy, ox]
-                            * weight[oc]
-                        )
+                        for ky in range(kh):
+                            for kx in range(kw):
+
+                                iy = sy + ky * dh
+                                ix = sx + kx * dw
+
+                                grad_x_padded[b, :, iy, ix] += (
+                                    grad_output[b, oc, oy, ox]
+                                    * weight[oc, :, ky, kx]
+                                )
 
         return grad_x_padded[
             :, :, ph:ph + height, pw:pw + width
@@ -73,6 +83,7 @@ class _Conv2dInputGrad(Function):
 
         sh, sw = self.stride
         ph, pw = self.padding
+        dh, dw = self.dilation
 
         out_h, out_w = grad_output.shape[2:]
 
@@ -83,11 +94,16 @@ class _Conv2dInputGrad(Function):
             for oc in range(c_out):
                 for oy in range(out_h):
                     for ox in range(out_w):
+
+                        sy = oy * sh
+                        sx = ox * sw
+
                         for ic in range(c_in):
                             for ky in range(kh):
                                 for kx in range(kw):
-                                    iy = oy * sh + ky - ph
-                                    ix = ox * sw + kx - pw
+
+                                    iy = sy + ky * dh - ph
+                                    ix = sx + kx * dw - pw
 
                                     if (
                                         0 <= iy < height
@@ -99,32 +115,42 @@ class _Conv2dInputGrad(Function):
 
                                         grad_grad_output[
                                             b, oc, oy, ox
-                                        ] += value * weight.data[
-                                            oc, ic, ky, kx
-                                        ]
+                                        ] += (
+                                            value
+                                            * weight.data[
+                                                oc, ic, ky, kx
+                                            ]
+                                        )
 
                                         grad_weight[
                                             oc, ic, ky, kx
-                                        ] += value * grad_output.data[
-                                            b, oc, oy, ox
-                                        ]
+                                        ] += (
+                                            value
+                                            * grad_output.data[
+                                                b, oc, oy, ox
+                                            ]
+                                        )
 
         return grad_grad_output, grad_weight
-
 
 class _Conv2dWeightGrad(Function):
     """Computes the gradient with respect to convolution weights."""
 
-    def __init__(self, weight_shape, stride, padding):
+    def __init__(self, weight_shape, stride, padding, dilation):
         self.weight_shape = tuple(weight_shape)
         self.stride = stride
         self.padding = padding
+        self.dilation = dilation
 
     def forward(self, x, grad_output):
         c_out, c_in, kh, kw = self.weight_shape
 
         sh, sw = self.stride
         ph, pw = self.padding
+        dh, dw = self.dilation
+
+        effective_kernel_h = dh * (kh - 1) + 1
+        effective_kernel_w = dw * (kw - 1) + 1
 
         x_padded = np.pad(
             x,
@@ -142,11 +168,15 @@ class _Conv2dWeightGrad(Function):
                         sy = oy * sh
                         sx = ox * sw
 
+                        patch = x_padded[
+                            b,
+                            :,
+                            sy:sy + effective_kernel_h:dh,
+                            sx:sx + effective_kernel_w:dw
+                        ]
+
                         grad_weight[oc] += (
-                            grad_output[b, oc, oy, ox]
-                            * x_padded[
-                                b, :, sy:sy + kh, sx:sx + kw
-                            ]
+                            grad_output[b, oc, oy, ox] * patch
                         )
 
         return grad_weight
@@ -160,6 +190,10 @@ class _Conv2dWeightGrad(Function):
 
         sh, sw = self.stride
         ph, pw = self.padding
+        dh, dw = self.dilation
+
+        effective_kernel_h = dh * (kh - 1) + 1
+        effective_kernel_w = dw * (kw - 1) + 1
 
         x_padded = np.pad(
             x.data,
@@ -179,28 +213,34 @@ class _Conv2dWeightGrad(Function):
                         sx = ox * sw
 
                         patch = x_padded[
-                            b, :, sy:sy + kh, sx:sx + kw
+                            b,
+                            :,
+                            sy:sy + effective_kernel_h:dh,
+                            sx:sx + effective_kernel_w:dw
                         ]
 
-                        grad_grad_output[
-                            b, oc, oy, ox
-                        ] = np.sum(
+                        grad_grad_output[b, oc, oy, ox] = np.sum(
                             patch * grad_grad_weight[oc]
                         )
 
                         grad_x_padded[
-                            b, :, sy:sy + kh, sx:sx + kw
+                            b,
+                            :,
+                            sy:sy + effective_kernel_h:dh,
+                            sx:sx + effective_kernel_w:dw
                         ] += (
                             grad_output.data[b, oc, oy, ox]
                             * grad_grad_weight[oc]
                         )
 
         grad_x = grad_x_padded[
-            :, :, ph:ph + height, pw:pw + width
+            :,
+            :,
+            ph:ph + height,
+            pw:pw + width
         ]
 
         return grad_x, grad_grad_output
-
 
 class _Conv2dBiasGrad(Function):
     """Computes the gradient with respect to convolution bias."""
@@ -230,16 +270,17 @@ class Conv2dFunction(Function):
         (N, C_out, H_out, W_out)
     """
 
-    def __init__(self, stride=1, padding=0):
+    def __init__(self, stride=1, padding=0,dilation=1):
         self.stride = _pair(stride, "stride")
         self.padding = _pair(padding, "padding")
-
+        self.dilation = _pair(dilation, "dilation")
         if any(v <= 0 for v in self.stride):
             raise ValueError("stride values must be positive.")
 
         if any(v < 0 for v in self.padding):
             raise ValueError("padding values cannot be negative.")
-
+        if any(v <= 0 for v in self.dilation):
+            raise ValueError("dilation values must be positive.")
     def forward(self, x, weight, bias):
         if x.ndim != 4:
             raise ValueError("Input must have shape (N, C_in, H, W).")
@@ -268,12 +309,26 @@ class Conv2dFunction(Function):
 
         stride_h, stride_w = self.stride
         pad_h, pad_w = self.padding
+        dilation_h, dilation_w = self.dilation
+
+        effective_kernel_h = (
+            dilation_h * (kernel_h - 1) + 1
+        )
+
+        effective_kernel_w = (
+            dilation_w * (kernel_w - 1) + 1
+        )
 
         padded_h = height + 2 * pad_h
         padded_w = width + 2 * pad_w
 
-        out_h = (padded_h - kernel_h) // stride_h + 1
-        out_w = (padded_w - kernel_w) // stride_w + 1
+        out_h = (
+            (padded_h - effective_kernel_h) // stride_h
+        ) + 1
+
+        out_w = (
+            (padded_w - effective_kernel_w) // stride_w
+        ) + 1
 
         if out_h <= 0 or out_w <= 0:
             raise ValueError(
@@ -306,8 +361,8 @@ class Conv2dFunction(Function):
                         input_patch = x_padded[
                             batch,
                             :,
-                            start_y:start_y + kernel_h,
-                            start_x:start_x + kernel_w,
+                            start_y:start_y + effective_kernel_h:dilation_h,
+                            start_x:start_x + effective_kernel_w:dilation_w,
                         ]
 
                         output[batch, out_channel, out_y, out_x] = (
@@ -328,6 +383,15 @@ class Conv2dFunction(Function):
 
         stride_h, stride_w = self.stride
         pad_h, pad_w = self.padding
+        dilation_h, dilation_w = self.dilation
+
+        effective_kernel_h = (
+            dilation_h * (kernel_h - 1) + 1
+        )
+
+        effective_kernel_w = (
+            dilation_w * (kernel_w - 1) + 1
+        )
 
         out_h, out_w = grad_output.shape[2:]
 
@@ -350,6 +414,7 @@ class Conv2dFunction(Function):
             for out_channel in range(c_out):
                 for out_y in range(out_h):
                     for out_x in range(out_w):
+
                         start_y = out_y * stride_h
                         start_x = out_x * stride_w
 
@@ -360,20 +425,24 @@ class Conv2dFunction(Function):
                         input_patch = x_padded[
                             batch,
                             :,
-                            start_y:start_y + kernel_h,
-                            start_x:start_x + kernel_w,
+                            start_y:start_y + effective_kernel_h:dilation_h,
+                            start_x:start_x + effective_kernel_w:dilation_w,
                         ]
 
                         # Gradient with respect to the filter weights.
-                        grad_weight[out_channel] += grad * input_patch
+                        grad_weight[out_channel] += (
+                            grad * input_patch
+                        )
 
                         # Gradient with respect to the input.
                         grad_x_padded[
                             batch,
                             :,
-                            start_y:start_y + kernel_h,
-                            start_x:start_x + kernel_w,
-                        ] += grad * weight_data[out_channel]
+                            start_y:start_y + effective_kernel_h:dilation_h,
+                            start_x:start_x + effective_kernel_w:dilation_w,
+                        ] += (
+                            grad * weight_data[out_channel]
+                        )
 
                         # Gradient with respect to the bias.
                         grad_bias[out_channel] += grad
@@ -387,8 +456,7 @@ class Conv2dFunction(Function):
         ]
 
         return grad_x, grad_weight, grad_bias
-
-        
+            
     def backward_tensor(self, grad_output):
         x, weight, bias = self.inputs
 
@@ -396,14 +464,15 @@ class Conv2dFunction(Function):
             input_shape=x.shape,
             stride=self.stride,
             padding=self.padding,
+            dilation=self.dilation,
         )(grad_output, weight)
 
         grad_weight = _Conv2dWeightGrad(
             weight_shape=weight.shape,
             stride=self.stride,
             padding=self.padding,
+            dilation=self.dilation,
         )(x, grad_output)
-
         grad_bias = _Conv2dBiasGrad()(grad_output)
 
         return grad_x, grad_weight, grad_bias
@@ -430,6 +499,7 @@ class Conv2d(Module):
         kernel_size,
         stride=1,
         padding=0,
+        dilation=1,
         bias=True,
     ):
         super().__init__()
@@ -451,7 +521,10 @@ class Conv2d(Module):
         self.kernel_size = _pair(kernel_size, "kernel_size")
         self.stride = _pair(stride, "stride")
         self.padding = _pair(padding, "padding")
+        self.dilation = _pair(dilation, "dilation")
 
+        if any(v <= 0 for v in self.dilation):
+            raise ValueError("dilation values must be positive.")
         if any(v <= 0 for v in self.kernel_size):
             raise ValueError("kernel_size values must be positive.")
 
@@ -515,6 +588,7 @@ class Conv2d(Module):
         operation = Conv2dFunction(
             stride=self.stride,
             padding=self.padding,
+            dilation=self.dilation,
         )
 
         return operation(x, self.weight, bias)

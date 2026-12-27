@@ -466,3 +466,111 @@ def test_conv2d_second_order_gradient_check():
         atol=2e-5,
         rtol=2e-4,
     )
+def test_conv2d_with_dilation():
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=1,
+        kernel_size=3,
+        dilation=2,
+    )
+
+    x = Tensor(np.random.randn(1, 1, 7, 7))
+
+    output = layer(x)
+
+    assert output.shape == (1, 1, 3, 3)
+
+
+def test_conv2d_with_dilation_and_padding():
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=1,
+        kernel_size=3,
+        padding=2,
+        dilation=2,
+    )
+
+    x = Tensor(np.random.randn(1, 1, 7, 7))
+
+    output = layer(x)
+
+    assert output.shape == (1, 1, 7, 7)
+
+
+def test_conv2d_with_tuple_dilation():
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=1,
+        kernel_size=3,
+        dilation=(2, 1),
+    )
+
+    x = Tensor(np.random.randn(1, 1, 7, 7))
+
+    output = layer(x)
+
+    assert output.shape == (1, 1, 3, 5)
+
+
+def test_conv2d_dilation_backward():
+    np.random.seed(42)
+
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=2,
+        kernel_size=2,
+        dilation=2,
+    )
+
+    x = Tensor(
+        np.random.randn(1, 1, 5, 5),
+        requires_grad=True,
+    )
+
+    output = layer(x)
+    output.sum().backward()
+
+    assert x.grad is not None
+    assert layer.weight.grad is not None
+    assert layer.bias.grad is not None
+
+
+def test_conv2d_dilation_create_graph():
+    np.random.seed(42)
+
+    layer = Conv2d(
+        in_channels=1,
+        out_channels=1,
+        kernel_size=2,
+        dilation=2,
+        bias=False,
+    )
+
+    x = Tensor(
+        np.random.randn(1, 1, 5, 5),
+        requires_grad=True,
+    )
+
+    output = layer(x)
+    output.sum().backward(create_graph=True)
+
+    assert isinstance(x.grad, Tensor)
+    assert isinstance(layer.weight.grad, Tensor)
+
+
+def test_conv2d_rejects_invalid_dilation():
+    with pytest.raises(ValueError):
+        Conv2d(
+            in_channels=1,
+            out_channels=1,
+            kernel_size=3,
+            dilation=0,
+        )
+
+    with pytest.raises(TypeError):
+        Conv2d(
+            in_channels=1,
+            out_channels=1,
+            kernel_size=3,
+            dilation=1.5,
+        )

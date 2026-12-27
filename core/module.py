@@ -1,7 +1,12 @@
 
 from core.parameter import Parameter
 
+import numpy as np
+import copy
 
+from collections.abc import Mapping
+from core.parameter import Parameter
+from core.tensor import Tensor
 class Module:
 
     def __init__(self):
@@ -297,3 +302,236 @@ class Module:
                     seen_buffers,
                     seen_modules
                 )
+
+    def state_dict(self):
+        """
+        Return a dictionary containing:
+        - All named Parameters.
+        - Persistent buffers only.
+
+        Values are copied to avoid modifying the Module
+        when the returned state dictionary is changed.
+        """
+
+        state = {}
+
+        # Save Parameters using their registered names.
+        for name, parameter in self.named_parameters():
+            state[name] = parameter.data.copy()
+
+        # Save persistent buffers recursively.
+        seen_modules = set()
+
+        def collect_buffers(module, prefix=""):
+            module_id = id(module)
+
+            if module_id in seen_modules:
+                return
+
+            seen_modules.add(module_id)
+
+            for name in sorted(module._buffers):
+                persistent = module._buffers[name]
+
+                if not persistent:
+                    continue
+
+                buffer = getattr(module, name)
+
+                full_name = (
+                    f"{prefix}.{name}" if prefix else name
+                )
+
+                if isinstance(buffer, Tensor):
+                    state[full_name] = buffer.data.copy()
+                else:
+                    state[full_name] = copy.deepcopy(buffer)
+
+            for name in sorted(module._params):
+                child = getattr(module, name)
+
+                if isinstance(child, Module):
+                    child_prefix = (
+                        f"{prefix}.{name}" if prefix else name
+                    )
+
+                    collect_buffers(child, child_prefix)
+
+        collect_buffers(self)
+
+        return state
+
+    def load_state_dict(self, state_dict, strict=True):
+        """
+        Load Parameters and persistent buffers from a state dictionary.
+
+        Args:
+            state_dict: Dictionary returned by state_dict().
+            strict: If True, require exact key matching.
+
+        Raises:
+            TypeError: If state_dict or strict has an invalid type.
+            RuntimeError: If keys or shapes are incompatible.
+        """
+
+        if not isinstance(state_dict, dict):
+            raise TypeError("state_dict must be a dictionary.")
+
+        if not isinstance(strict, bool):
+            raise TypeError("strict must be a boolean.")
+
+        # Collect current Parameters.
+        parameters = dict(self.named_parameters())
+
+        # Collect persistent buffers while retaining their owners.
+        # Each entry contains:
+        # (full_name, owner_module, local_name, buffer_value)
+        persistent_buffers = []
+        seen_modules = set()
+
+        def collect_buffers(module, prefix=""):
+            module_id = id(module)
+
+            if module_id in seen_modules:
+                return
+
+            seen_modules.add(module_id)
+
+            for local_name in sorted(module._buffers):
+                if not module._buffers[local_name]:
+                    continue
+
+                full_name = (
+                    f"{prefix}.{local_name}"
+                    if prefix else local_name
+                )
+
+                buffer_value = getattr(module, local_name)
+
+                persistent_buffers.append(
+                    (
+                        full_name,
+                        module,
+                        local_name,
+                        buffer_value,
+                    )
+                )
+
+            for child_name in sorted(module._params):
+                child = getattr(module, child_name)
+
+                if isinstance(child, Module):
+                    child_prefix = (
+                        f"{prefix}.{child_name}"
+                        if prefix else child_name
+                    )
+
+                    collect_buffers(child, child_prefix)
+
+        collect_buffers(self)
+
+        # Build the expected state using registered names.
+        expected = set(parameters.keys())
+
+        expected.update(
+            name
+            for name, _, _, _ in persistent_buffers
+        )
+
+        provided = set(state_dict.keys())
+
+        missing_keys = expected - provided
+        unexpected_keys = provided - expected
+
+        if strict and (missing_keys or unexpected_keys):
+            messages = []
+
+            if missing_keys:
+                messages.append(
+                    f"Missing keys: {sorted(missing_keys)}"
+                )
+
+            if unexpected_keys:
+                messages.append(
+                    f"Unexpected keys: {sorted(unexpected_keys)}"
+                )
+
+            raise RuntimeError(
+                "Error(s) in loading state_dict: "
+                + "; ".join(messages)
+            )
+
+        # Prepare all updates before modifying the Module.
+        # This prevents partial loading if a shape is invalid.
+        parameter_updates = []
+        buffer_updates = []
+
+        for name, parameter in parameters.items():
+            if name not in state_dict:
+                continue
+
+            value = np.asarray(
+                state_dict[name],
+                dtype=np.float64,
+            )
+
+            if value.shape != parameter.data.shape:
+                raise RuntimeError(
+                    f"Shape mismatch for Parameter '{name}': "
+                    f"expected {parameter.data.shape}, "
+                    f"got {value.shape}."
+                )
+
+            parameter_updates.append(
+                (parameter, value.copy())
+            )
+
+        for name, owner, local_name, current_buffer in persistent_buffers:
+            if name not in state_dict:
+                continue
+
+            incoming_value = state_dict[name]
+
+            if isinstance(current_buffer, Tensor):
+                current_data = current_buffer.data
+            else:
+                current_data = np.asarray(current_buffer)
+
+            incoming_array = np.asarray(incoming_value)
+
+            if incoming_array.shape != current_data.shape:
+                raise RuntimeError(
+                    f"Shape mismatch for Buffer '{name}': "
+                    f"expected {current_data.shape}, "
+                    f"got {incoming_array.shape}."
+                )
+
+            if isinstance(current_buffer, Tensor):
+                new_value = incoming_array.astype(
+                    np.float64,
+                    copy=True,
+                )
+            elif isinstance(current_buffer, np.ndarray):
+                new_value = np.array(
+                    incoming_value,
+                    dtype=current_buffer.dtype,
+                    copy=True,
+                )
+            else:
+                new_value = copy.deepcopy(incoming_value)
+
+            # Keep the owning Module and local name.
+            # Do not search later by comparing buffer values or identity.
+            buffer_updates.append(
+                (owner, local_name, new_value)
+            )
+
+        # Apply Parameter updates without replacing Parameter objects.
+        for parameter, value in parameter_updates:
+            parameter.data[...] = value
+
+        # Apply Buffer updates using their original owners and names.
+        for owner, local_name, value in buffer_updates:
+            setattr(owner, local_name, value)
+
+        return self

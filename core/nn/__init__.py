@@ -3,11 +3,12 @@ from core.nn.relu import ReLU
 from core.nn.conv2d import Conv2d
 from core.nn.batchnorm2dfunction import BatchNorm2d
 from core.nn.sequential import Sequential
-
+from core.nn.rnn_cell import RNNCell
 __all__ = [
     "Linear",
     "ReLU",
     "Conv2d",
     "BatchNorm2d",
     "Sequential",
+    "RNNCell",
 ]

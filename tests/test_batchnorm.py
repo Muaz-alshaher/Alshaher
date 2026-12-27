@@ -582,3 +582,51 @@ def test_batchnorm_eval_affine_false():
     assert np.allclose(x.grad, expected_grad)
     assert layer.weight is None
     assert layer.bias is None
+def test_batchnorm_registers_running_statistics_as_buffers():
+    layer = BatchNorm2d(num_features=3)
+
+    assert "running_mean" in layer._buffers
+    assert "running_var" in layer._buffers
+    assert "num_batches_tracked" in layer._buffers
+
+    assert len(list(layer.buffers())) == 3
+
+
+def test_batchnorm_buffers_are_not_parameters():
+    layer = BatchNorm2d(num_features=3)
+
+    params = list(layer.parameters())
+    buffers = dict(layer.named_buffers())
+
+    assert len(params) == 2
+    assert len(buffers) == 3
+
+    assert "running_mean" in buffers
+    assert "running_var" in buffers
+    assert "num_batches_tracked" in buffers
+
+
+def test_batchnorm_buffer_names():
+    layer = BatchNorm2d(num_features=2)
+
+    buffers = dict(layer.named_buffers())
+
+    assert set(buffers.keys()) == {
+        "running_mean",
+        "running_var",
+        "num_batches_tracked",
+    }
+
+
+def test_batchnorm_buffer_registration_survives_forward():
+    layer = BatchNorm2d(num_features=2)
+
+    x = Tensor(np.random.randn(4, 2, 3, 3))
+
+    layer(x)
+
+    assert "running_mean" in layer._buffers
+    assert "running_var" in layer._buffers
+    assert "num_batches_tracked" in layer._buffers
+
+    assert layer.num_batches_tracked == 1

@@ -320,18 +320,21 @@ class BatchNorm2d(Module):
         self.momentum = float(momentum)
         self.affine = affine
 
-        # Running statistics are buffers, not Parameters.
-        self.running_mean = np.zeros(
-            num_features,
-            dtype=np.float64,
+       # Register running statistics as persistent buffers.
+        self.register_buffer(
+            "running_mean",
+            np.zeros(num_features, dtype=np.float64)
         )
 
-        self.running_var = np.ones(
-            num_features,
-            dtype=np.float64,
+        self.register_buffer(
+            "running_var",
+            np.ones(num_features, dtype=np.float64)
         )
 
-        self.num_batches_tracked = 0
+        self.register_buffer(
+            "num_batches_tracked",
+            0
+        )
 
         if affine:
             self.weight = Parameter(

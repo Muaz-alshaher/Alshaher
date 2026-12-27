@@ -7,7 +7,7 @@ class Module:
     def __init__(self):
         # Stores names of registered Parameters and child Modules.
         object.__setattr__(self, "_params", set())
-
+        object.__setattr__(self, "_buffers", {})
         # Default mode is training.
         self.training = True
 
@@ -24,6 +24,16 @@ class Module:
 
         registered = self.__dict__.get("_params")
 
+        buffers = self.__dict__.get("_buffers")
+
+        if buffers is not None and name in buffers:
+            if isinstance(value, (Parameter, Module)):
+                raise TypeError(
+                    f"Cannot assign a Parameter or Module to buffer '{name}'."
+                )
+
+            object.__setattr__(self, name, value)
+            return
         if registered is None or name == "_params":
             return
 
@@ -42,7 +52,10 @@ class Module:
         object.__delattr__(self, name)
 
         registered = self.__dict__.get("_params")
+        buffers = self.__dict__.get("_buffers")
 
+        if buffers is not None:
+            buffers.pop(name, None)
         if registered is not None:
             registered.discard(name)
 
@@ -186,3 +199,101 @@ class Module:
         """
 
         return self.forward(*inputs, **kwargs)
+    def register_buffer(self, name, tensor, persistent=True):
+        """
+        Register a buffer that is not considered a Parameter.
+
+        Buffers are included in buffers() and named_buffers().
+        """
+
+        if not isinstance(name, str) or not name:
+            raise ValueError("Buffer name must be a non-empty string.")
+
+        if "." in name:
+            raise ValueError("Buffer name cannot contain '.'.")
+
+        if name in self._params:
+            raise KeyError(
+                f"'{name}' is already registered as a Parameter or Module."
+            )
+
+        if name in self._buffers:
+            raise KeyError(
+                f"Buffer '{name}' is already registered."
+            )
+
+        if not isinstance(persistent, bool):
+            raise TypeError("persistent must be a boolean.")
+
+        object.__setattr__(self, name, tensor)
+
+        self._buffers[name] = persistent
+
+
+    def buffers(self):
+        """Return all registered buffers recursively."""
+
+        yield from (
+            buffer
+            for _, buffer in self.named_buffers()
+        )
+
+
+    def named_buffers(self, prefix=""):
+        """Return registered buffers with their names."""
+
+        seen_buffers = set()
+        seen_modules = set()
+
+        yield from self._named_buffers_recursive(
+            prefix,
+            seen_buffers,
+            seen_modules
+        )
+
+
+    def _named_buffers_recursive(
+        self,
+        prefix,
+        seen_buffers,
+        seen_modules
+    ):
+        module_id = id(self)
+
+        if module_id in seen_modules:
+            return
+
+        seen_modules.add(module_id)
+
+        for name in sorted(self._buffers):
+            buffer = getattr(self, name)
+
+            if buffer is None:
+                continue
+
+            buffer_id = id(buffer)
+
+            if buffer_id in seen_buffers:
+                continue
+
+            seen_buffers.add(buffer_id)
+
+            full_name = (
+                f"{prefix}.{name}" if prefix else name
+            )
+
+            yield full_name, buffer
+
+        for name in sorted(self._params):
+            value = getattr(self, name)
+
+            if isinstance(value, Module):
+                full_name = (
+                    f"{prefix}.{name}" if prefix else name
+                )
+
+                yield from value._named_buffers_recursive(
+                    full_name,
+                    seen_buffers,
+                    seen_modules
+                )

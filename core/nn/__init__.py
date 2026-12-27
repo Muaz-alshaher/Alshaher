@@ -4,6 +4,8 @@ from core.nn.conv2d import Conv2d
 from core.nn.batchnorm2dfunction import BatchNorm2d
 from core.nn.sequential import Sequential
 from core.nn.rnn_cell import RNNCell
+from core.nn.lstm_cell import LSTMCell
+
 __all__ = [
     "Linear",
     "ReLU",
@@ -11,4 +13,5 @@ __all__ = [
     "BatchNorm2d",
     "Sequential",
     "RNNCell",
+    "LSTMCell",
 ]

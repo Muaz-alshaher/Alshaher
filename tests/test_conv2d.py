@@ -574,3 +574,114 @@ def test_conv2d_rejects_invalid_dilation():
             kernel_size=3,
             dilation=1.5,
         )
+
+def test_conv2d_with_groups():
+    layer = Conv2d(
+        in_channels=4,
+        out_channels=8,
+        kernel_size=3,
+        groups=2,
+    )
+
+    x = Tensor(np.random.randn(2, 4, 8, 8))
+
+    output = layer(x)
+
+    assert output.shape == (2, 8, 6, 6)
+    assert layer.weight.shape == (8, 2, 3, 3)
+
+def test_conv2d_depthwise():
+    layer = Conv2d(
+        in_channels=4,
+        out_channels=4,
+        kernel_size=3,
+        padding=1,
+        groups=4,
+    )
+
+    x = Tensor(np.random.randn(2, 4, 8, 8))
+
+    output = layer(x)
+
+    assert output.shape == (2, 4, 8, 8)
+    assert layer.weight.shape == (4, 1, 3, 3)
+
+def test_conv2d_groups_backward():
+    layer = Conv2d(
+        in_channels=4,
+        out_channels=8,
+        kernel_size=3,
+        groups=2,
+    )
+
+    x = Tensor(
+        np.random.randn(2, 4, 6, 6),
+        requires_grad=True,
+    )
+
+    output = layer(x)
+    loss = output.sum()
+
+    loss.backward()
+
+    assert x.grad is not None
+    assert layer.weight.grad is not None
+    assert layer.bias.grad is not None
+
+    assert x.grad.shape == x.shape
+    assert layer.weight.grad.shape == (8, 2, 3, 3)
+
+def test_conv2d_groups_with_dilation():
+    layer = Conv2d(
+        in_channels=4,
+        out_channels=8,
+        kernel_size=3,
+        padding=2,
+        dilation=2,
+        groups=2,
+    )
+
+    x = Tensor(np.random.randn(1, 4, 9, 9))
+
+    output = layer(x)
+
+    assert output.shape == (1, 8, 9, 9)
+def test_conv2d_groups_higher_order_gradients():
+    layer = Conv2d(
+        in_channels=4,
+        out_channels=4,
+        kernel_size=2,
+        groups=2,
+        bias=False,
+    )
+
+    x = Tensor(
+        np.random.randn(1, 4, 4, 4),
+        requires_grad=True,
+    )
+
+    output = layer(x)
+    loss = output.sum()
+
+    loss.backward(create_graph=True)
+
+    assert isinstance(x.grad, Tensor)
+    assert isinstance(layer.weight.grad, Tensor)
+
+    first_grad = x.grad
+
+    first_grad.sum().backward()
+
+    assert layer.weight.grad is not None
+def test_conv2d_rejects_invalid_groups():
+    with pytest.raises(ValueError):
+        Conv2d(4, 8, 3, groups=0)
+
+    with pytest.raises(ValueError):
+        Conv2d(4, 8, 3, groups=3)
+
+    with pytest.raises(ValueError):
+        Conv2d(4, 7, 3, groups=2)
+
+    with pytest.raises(TypeError):
+        Conv2d(4, 8, 3, groups=2.5)

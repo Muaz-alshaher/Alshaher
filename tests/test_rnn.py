@@ -83,3 +83,29 @@ def test_rnn_invalid_hidden_shape():
 
     with pytest.raises(ValueError):
         layer(x, hx)
+
+
+def test_rnn_bptt():
+    batch_size = 2
+    sequence_length = 3
+    input_size = 4
+    hidden_size = 5
+
+    rnn = RNN(input_size, hidden_size)
+
+    x = Tensor(
+        np.random.randn(batch_size, sequence_length, input_size),
+        requires_grad=True
+    )
+
+    output, hidden = rnn(x)
+
+    assert output.shape == (batch_size, sequence_length, hidden_size)
+    assert hidden.shape == (batch_size, hidden_size)
+
+    output.sum().backward()
+
+    assert x.grad is not None
+
+    for parameter in rnn.parameters():
+        assert parameter.grad is not None

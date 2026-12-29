@@ -19,7 +19,9 @@ class Tensor:
     @property
     def size(self):
         return self.data.size
-
+    @property
+    def item(self):
+        return self.data.item
     
     def zero_grad(self):
         self.grad = None

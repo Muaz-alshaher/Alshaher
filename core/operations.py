@@ -794,3 +794,187 @@ class CrossEntropyLoss(Function):
         )
 
         return grad_logits, grad_target
+
+    
+class SelectTime(Function):
+    """
+    Select one timestep from a 3D Tensor.
+
+    Input:
+        x: (batch_size, sequence_length, features)
+        index: scalar Tensor
+
+    Output:
+        (batch_size, features)
+    """
+
+    def forward(self, x, index):
+        if x.ndim != 3:
+            raise ValueError(
+                "SelectTime expects a 3D Tensor."
+            )
+
+        if np.asarray(index).size != 1:
+            raise ValueError("index must be a scalar.")
+
+        self.index = int(np.asarray(index).item())
+        self.input_shape = x.shape
+
+        if not 0 <= self.index < x.shape[1]:
+            raise IndexError("Timestep index out of range.")
+
+        return x[:, self.index, :]
+
+    def backward(self, grad_output):
+        grad_x = np.zeros(
+            self.input_shape,
+            dtype=np.float64
+        )
+
+        grad_x[:, self.index, :] = grad_output
+
+        return grad_x, None
+
+    def backward_tensor(self, grad_output):
+        index = Tensor(
+            self.index,
+            requires_grad=False
+        )
+
+        shape = Tensor(
+            self.input_shape,
+            requires_grad=False
+        )
+
+        grad_x = InsertTime.apply(
+            grad_output,
+            index,
+            shape
+        )
+
+        return grad_x, None
+
+
+class InsertTime(Function):
+    """
+    Insert a 2D Tensor gradient at one timestep
+    inside a 3D zero Tensor.
+
+    Input:
+        x: (batch_size, features)
+        index: scalar Tensor
+        shape: target 3D shape
+
+    Output:
+        (batch_size, sequence_length, features)
+    """
+
+    def forward(self, x, index, shape):
+        self.index = int(np.asarray(index).item())
+        self.output_shape = tuple(
+            int(dim) for dim in shape.tolist()
+        )
+
+        if len(self.output_shape) != 3:
+            raise ValueError(
+                "InsertTime expects a 3D target shape."
+            )
+
+        if x.ndim != 2:
+            raise ValueError(
+                "InsertTime expects a 2D input Tensor."
+            )
+
+        if not 0 <= self.index < self.output_shape[1]:
+            raise IndexError("Timestep index out of range.")
+
+        expected_shape = (
+            self.output_shape[0],
+            self.output_shape[2]
+        )
+
+        if x.shape != expected_shape:
+            raise ValueError(
+                f"Expected input shape {expected_shape}, "
+                f"got {x.shape}."
+            )
+
+        output = np.zeros(
+            self.output_shape,
+            dtype=np.float64
+        )
+
+        output[:, self.index, :] = x
+
+        return output
+
+    def backward(self, grad_output):
+        grad_x = grad_output[:, self.index, :]
+
+        return grad_x, None, None
+
+    def backward_tensor(self, grad_output):
+        index = Tensor(
+            self.index,
+            requires_grad=False
+        )
+
+        grad_x = SelectTime.apply(
+            grad_output,
+            index
+        )
+
+        return grad_x, None, None
+class StackTime(Function):
+    """
+    Stack timestep outputs along sequence dimension.
+
+    Inputs:
+        Multiple 2D Tensors of shape (batch_size, features)
+
+    Output:
+        (batch_size, sequence_length, features)
+    """
+
+    def forward(self, *inputs):
+        if not inputs:
+            raise ValueError(
+                "StackTime requires at least one Tensor."
+            )
+
+        expected_shape = inputs[0].shape
+
+        if len(expected_shape) != 2:
+            raise ValueError(
+                "Each timestep output must be a 2D Tensor."
+            )
+
+        for array in inputs:
+            if array.shape != expected_shape:
+                raise ValueError(
+                    "All timestep Tensors must have "
+                    "the same shape."
+                )
+
+        self.num_steps = len(inputs)
+
+        return np.stack(inputs, axis=1)
+
+    def backward(self, grad_output):
+        return tuple(
+            np.take(
+                grad_output,
+                index,
+                axis=1
+            )
+            for index in range(self.num_steps)
+        )
+
+    def backward_tensor(self, grad_output):
+        return tuple(
+            SelectTime.apply(
+                grad_output,
+                Tensor(index, requires_grad=False)
+            )
+            for index in range(self.num_steps)
+        )

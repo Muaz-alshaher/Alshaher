@@ -1,7 +1,7 @@
 import weakref
 import numpy as np 
 from core.tensor import Tensor
-
+from core.grad_mode import is_grad_enabled
 class Function :
 
     def __call__(self, *inputs):
@@ -15,8 +15,9 @@ class Function :
         output_data = self.forward(*input_data)
         output_data = np.asarray(output_data, dtype=np.float64)
 
-        requires_grad = any(
-            x.requires_grad for x in inputs
+        requires_grad = (
+            is_grad_enabled()
+            and any(x.requires_grad for x in inputs)
         )
         output = Tensor(
             data=output_data,

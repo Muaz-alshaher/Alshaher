@@ -7,6 +7,7 @@ from core.nn.rnn_cell import RNNCell
 from core.nn.lstm_cell import LSTMCell
 from core.nn.rnn import RNN
 from core.nn.lstm import LSTM
+from core.nn.maxpool2d import MaxPool2d
 __all__ = [
     "Linear",
     "ReLU",
@@ -17,4 +18,5 @@ __all__ = [
     "LSTMCell",
     "RNN",
     "LSTM",
+    "MaxPool2d",
 ]
